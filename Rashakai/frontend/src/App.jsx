@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { HashRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Circle, CircleMarker, MapContainer, Polyline, Popup, TileLayer } from 'react-leaflet'
 import {
   Activity, ArrowRight, Bell, BookOpen, Bot, Building2, Check, ChevronRight,
@@ -11,6 +11,10 @@ import 'leaflet/dist/leaflet.css'
 import './App.css'
 import './App.extra.css'
 import './App.more.css'
+import { AuthProvider, useAuth } from './context/AuthContext.jsx'
+import ProtectedRoute from './components/ProtectedRoute.jsx'
+import AuthPage from './pages/AuthPage.jsx'
+import { apiRequest } from './lib/api.js'
 
 const PUNE = [18.5204, 73.8567]
 
@@ -54,6 +58,7 @@ function AppShell() {
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const location = useLocation()
   const navigate = useNavigate()
+  const { user, logout } = useAuth()
 
   useEffect(() => { setMenuOpen(false); window.scrollTo({ top: 0, behavior: 'smooth' }) }, [location.pathname])
 
@@ -87,7 +92,7 @@ function AppShell() {
       <div className="sidebar-bottom">
         <div className="preparedness"><div className="preparedness-top"><span>Preparedness score</span><strong>78%</strong></div><div className="progress"><span style={{ width: '78%' }} /></div><small>2 actions left to complete</small></div>
         <a className="emergency-link" href="tel:112"><Phone /><span><small>Emergency helpline</small><strong>Call 112</strong></span></a>
-        <button className="profile-row"><span className="avatar">PK</span><span><strong>Prem Kulkarni</strong><small>Pune, Maharashtra</small></span><Settings /></button>
+        <button className="profile-row" onClick={logout} title="Sign out"><span className="avatar">{user?.name?.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase() || 'RA'}</span><span><strong>{user?.name || 'Rakshak user'}</strong><small>{user?.location?.city || 'Pune'}, {user?.location?.state || 'Maharashtra'} · Sign out</small></span><Settings /></button>
       </div>
     </aside>
     {menuOpen && <button className="scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
@@ -131,9 +136,9 @@ function Dashboard() {
   const [adviceLoading, setAdviceLoading] = useState(false)
 
   useEffect(() => {
-    fetch('/api/weather').then((res) => res.ok ? res.json() : Promise.reject()).then(setWeather).catch(() => {})
-    fetch('/api/advice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ location: 'Pune, Maharashtra', risk: 62, disaster: 'urban flood', context: 'Heavy rainfall watch and river level rising.' }) })
-      .then((res) => res.ok ? res.json() : Promise.reject()).then((data) => setAdvice(data.advice)).catch(() => {})
+    apiRequest('/weather').then(setWeather).catch(() => {})
+    apiRequest('/advice', { method: 'POST', body: JSON.stringify({ location: 'Pune, Maharashtra', risk: 62, disaster: 'urban flood', context: 'Heavy rainfall watch and river level rising.' }) })
+      .then((data) => setAdvice(data.advice)).catch(() => {})
   }, [])
 
   const refreshAdvice = () => {
@@ -206,7 +211,7 @@ function RiskMapPage() {
   const [range, setRange] = useState('24h')
   const [events, setEvents] = useState([])
 
-  useEffect(() => { fetch('/api/earthquakes').then((res) => res.json()).then((data) => setEvents(data.events || [])).catch(() => {}) }, [])
+  useEffect(() => { apiRequest('/earthquakes').then((data) => setEvents(data.events || [])).catch(() => {}) }, [])
 
   const zones = {
     flood: [{ center: [18.514, 73.871], radius: 3200, color: '#e7774e' }, { center: [18.54, 73.83], radius: 1900, color: '#edaa58' }],
@@ -280,7 +285,7 @@ function ScenarioLab() {
   const saveScenario = async () => {
     setSaving(true)
     const payload = { name: `Flood simulation · ${waterLevel}m`, waterLevel, rainfall, intensity, infrastructureDamage: damage, risk: result.risk, affectedPopulation: result.population }
-    try { const response = await fetch('/api/scenarios', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); const data = await response.json(); setSaved((items) => [data.scenario || payload, ...items]) } catch { setSaved((items) => [{ ...payload, _id: Date.now() }, ...items]) }
+    try { const data = await apiRequest('/scenarios', { method: 'POST', body: JSON.stringify(payload) }); setSaved((items) => [data.scenario || payload, ...items]) } catch { setSaved((items) => [{ ...payload, _id: Date.now() }, ...items]) }
     setSaving(false)
   }
 
@@ -346,4 +351,9 @@ function SafetyGuide() {
   </div>
 }
 
-export default function App() { return <BrowserRouter><AppShell /></BrowserRouter> }
+export default function App() {
+  return <HashRouter><AuthProvider><Routes>
+    <Route path="/auth" element={<AuthPage />} />
+    <Route path="/*" element={<ProtectedRoute><AppShell /></ProtectedRoute>} />
+  </Routes></AuthProvider></HashRouter>
+}

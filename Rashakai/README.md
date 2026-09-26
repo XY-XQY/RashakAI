@@ -1,48 +1,75 @@
 # Rakshak AI
 
-Rakshak AI is a MERN-based disaster safety workspace for personalized risk awareness, live hazard data, safe-route planning, shelter discovery, scenario simulation, and AI-assisted safety guidance.
+Rakshak AI is a MERN disaster-safety platform with personalised risk awareness, live hazard data, safer-route planning, shelter discovery, scenario simulation, and AI-assisted safety guidance.
 
-## What is included
+## Project structure
 
-- Responsive React dashboard with live alerts and a personalized safety brief
-- Leaflet risk map with flood, landslide, tsunami, and USGS earthquake layers
-- Safe-route comparison and nearby shelter capacity
-- Interactive "What-If?" simulator with savable scenarios
-- Disaster-specific safety guides and emergency checklists
-- Express API with optional MongoDB, Gemini, and AccuWeather integrations
-- Realistic demo fallbacks when external credentials are not configured
+```text
+Rashakai/
+├── backend/
+│   ├── config/          # database setup
+│   ├── controllers/     # request handling and integrations
+│   ├── middleware/      # authentication and validation
+│   ├── models/          # MongoDB models
+│   ├── routes/          # API routes
+│   ├── utils/           # JWT and shared helpers
+│   ├── .env             # local backend credentials (not committed)
+│   └── index.js         # Express entry point
+├── frontend/
+│   ├── public/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── context/
+│   │   ├── lib/
+│   │   └── pages/
+│   ├── .env             # local frontend configuration (not committed)
+│   └── vite.config.js
+└── package.json         # commands for the complete application
+```
 
-## Local setup
-
-1. Install dependencies with `npm install`.
-2. Copy `.env.example` to `.env` and replace the placeholder values. Never commit `.env`.
-3. Start the React app and API together with `npm run dev`.
-
-The frontend normally opens at `http://localhost:5173` and the API runs at `http://localhost:5001`. If port 5173 is busy, Vite prints the next available port.
-
-## Environment variables
-
-| Variable | Purpose |
-| --- | --- |
-| `MONGO_URL` | MongoDB Atlas connection URI used to persist scenarios |
-| `GEMINI_API_KEY` | Generates the personalized safety brief |
-| `GEMINI_MODEL` | Optional Gemini model override |
-| `ACCUWEATHER_API_KEY` | Current conditions and forecast data |
-| `PORT` | Express API port; defaults to `5001` |
-| `CLIENT_ORIGIN` | Allowed frontend origin for CORS |
-
-AccuWeather is used for weather and severe-weather context. Earthquake events come from the official USGS feed because AccuWeather is not an earthquake catalogue. Tsunami and official evacuation warnings should be connected to the appropriate government feed for the target deployment region.
-
-## Useful commands
+## Start locally
 
 ```bash
-npm run dev          # frontend + API
-npm run dev:client   # frontend only
-npm run dev:server   # API only
-npm run build        # production frontend build
-npm start            # API without watch mode
+npm run install:all
+npm run dev
+```
+
+The frontend normally runs at `http://localhost:5173`, and the Express API runs at `http://localhost:5001`.
+
+## Configure credentials
+
+Fill in the placeholders in:
+
+- `backend/.env` — MongoDB, JWT secret, Gemini, and AccuWeather
+- `frontend/.env` — API URL and demo-auth setting
+
+Never commit the real `.env` files. Matching `.env.example` files are included for onboarding.
+
+Generate a strong JWT secret with a password manager or a command such as:
+
+```bash
+openssl rand -base64 48
+```
+
+## Authentication
+
+- Email/password registration and sign-in
+- Passwords hashed with bcrypt before MongoDB storage
+- JWT stored in an HTTP-only cookie
+- Authenticated `/api/auth/me` session check
+- Protected data and scenario routes
+- Demo entry for the static hosted preview
+
+## Main commands
+
+```bash
+npm run dev            # frontend and backend together
+npm run dev:frontend   # frontend only
+npm run dev:backend    # backend only
+npm run build          # production frontend build
+npm start              # production-style backend start
 ```
 
 ## Safety note
 
-Rakshak AI provides planning support and situational awareness. It must not be presented as a replacement for instructions from disaster-management authorities, emergency services, or verified government alerting channels.
+Rakshak AI supports preparedness and situational awareness. It must not replace instructions from emergency services or verified government authorities.
