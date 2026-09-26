@@ -2,19 +2,12 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { apiRequest } from '../lib/api.js'
 
 const AuthContext = createContext(null)
-const DEMO_USER = { id: 'demo-user', name: 'Prem Kulkarni', email: 'prem@example.com', location: { city: 'Pune', state: 'Maharashtra', pincode: '411005' }, demo: true }
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    const demoSession = sessionStorage.getItem('rakshak_demo_session')
-    if (demoSession) {
-      setUser(DEMO_USER)
-      setLoading(false)
-      return
-    }
     apiRequest('/auth/me').then((data) => setUser(data.user)).catch(() => setUser(null)).finally(() => setLoading(false))
   }, [])
 
@@ -31,13 +24,8 @@ export function AuthProvider({ children }) {
       setUser(data.user)
       return data.user
     },
-    demoLogin() {
-      sessionStorage.setItem('rakshak_demo_session', 'active')
-      setUser(DEMO_USER)
-    },
     async logout() {
-      sessionStorage.removeItem('rakshak_demo_session')
-      if (!user?.demo) await apiRequest('/auth/logout', { method: 'POST' }).catch(() => {})
+      await apiRequest('/auth/logout', { method: 'POST' }).catch(() => {})
       setUser(null)
     },
   }), [loading, user])
@@ -45,6 +33,8 @@ export function AuthProvider({ children }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
+// This module intentionally exports the provider and its matching hook.
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const context = useContext(AuthContext)
   if (!context) throw new Error('useAuth must be used inside AuthProvider')

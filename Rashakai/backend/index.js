@@ -6,7 +6,7 @@ import cookieParser from 'cookie-parser'
 import { connectDatabase, isDatabaseReady } from './config/database.js'
 import authRoutes from './routes/authRoutes.js'
 import dataRoutes from './routes/dataRoutes.js'
-import scenarioRoutes from './routes/scenarioRoutes.js'
+import conversationRoutes from './routes/conversationRoutes.js'
 
 const app = express()
 const PORT = Number(process.env.PORT || 5001)
@@ -22,7 +22,7 @@ app.get('/api/health', (_req, res) => {
 })
 app.use('/api/auth', authRoutes)
 app.use('/api', dataRoutes)
-app.use('/api/scenarios', scenarioRoutes)
+app.use('/api/what-if', conversationRoutes)
 
 app.use((error, _req, res, _next) => {
   console.error(error)

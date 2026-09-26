@@ -6,11 +6,11 @@ const userSchema = new mongoose.Schema({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   password: { type: String, required: true, minlength: 8, select: false },
   location: {
-    city: { type: String, default: 'Pune' },
-    state: { type: String, default: 'Maharashtra' },
+    city: { type: String, default: null },
+    state: { type: String, default: null },
     pincode: { type: String, default: '' },
-    latitude: { type: Number, default: 18.5204 },
-    longitude: { type: Number, default: 73.8567 },
+    latitude: { type: Number, default: null },
+    longitude: { type: Number, default: null },
   },
   preferences: {
     language: { type: String, default: 'English' },

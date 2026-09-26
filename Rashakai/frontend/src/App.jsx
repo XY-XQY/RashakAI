@@ -1,355 +1,389 @@
-import { useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { HashRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { Circle, CircleMarker, MapContainer, Polyline, Popup, TileLayer } from 'react-leaflet'
+import { Circle, CircleMarker, MapContainer, TileLayer, Tooltip, useMap } from 'react-leaflet'
 import {
-  Activity, ArrowRight, Bell, BookOpen, Bot, Building2, Check, ChevronRight,
-  CloudRain, Droplets, Gauge, HeartPulse, Home, Layers3, LocateFixed, Map,
-  MapPin, Menu, Navigation, Phone, Route as RouteIcon, Search, Settings, Shield,
-  ShieldAlert, Siren, SlidersHorizontal, Sparkles, TriangleAlert, Users, Waves, X, Zap,
+  AlertTriangle, ArrowRight, Bell, Bot, ChevronRight, Compass,
+  Droplets, Eye, Gauge, LocateFixed, LogOut, MapPin, Menu, MessageSquareText,
+  Navigation, PanelLeftClose, PanelLeftOpen, RefreshCw, Send, Shield, Sparkles,
+  Sun, Thermometer, Trash2, Wind, X,
 } from 'lucide-react'
 import 'leaflet/dist/leaflet.css'
 import './App.css'
-import './App.extra.css'
-import './App.more.css'
 import { AuthProvider, useAuth } from './context/AuthContext.jsx'
 import ProtectedRoute from './components/ProtectedRoute.jsx'
 import AuthPage from './pages/AuthPage.jsx'
 import { apiRequest } from './lib/api.js'
 
-const PUNE = [18.5204, 73.8567]
+const LocationContext = createContext(null)
+const WorkspaceContext = createContext(null)
+const WORKSPACE_SESSION_KEY = 'rakshak_live_workspace'
 
-const alerts = [
-  { id: 1, level: 'high', icon: CloudRain, title: 'Heavy rainfall watch', detail: 'Intense spells may affect low-lying areas in the next 6 hours.', time: '12 min ago', area: 'Pune City' },
-  { id: 2, level: 'moderate', icon: Droplets, title: 'Mula-Mutha level rising', detail: 'River monitoring stations report a steady upward trend.', time: '28 min ago', area: 'Sangamwadi' },
-  { id: 3, level: 'safe', icon: RouteIcon, title: 'Evacuation corridor clear', detail: 'University Road route is open with normal traffic flow.', time: '41 min ago', area: 'Aundh' },
-]
-
-const shelters = [
-  { name: 'Shivajinagar Community Hall', distance: '1.2 km', eta: '8 min', capacity: 74, beds: 120, position: [18.5314, 73.8446], amenities: ['Medical desk', 'Drinking water', 'Power'] },
-  { name: 'Modern College Relief Centre', distance: '2.6 km', eta: '14 min', capacity: 46, beds: 180, position: [18.5261, 73.8479], amenities: ['Food', 'Women & children', 'Power'] },
-  { name: 'COEP Emergency Shelter', distance: '3.1 km', eta: '18 min', capacity: 61, beds: 220, position: [18.5297, 73.8566], amenities: ['Medical desk', 'Pet area', 'Water'] },
-]
-
-const routes = [
-  { id: 'A', name: 'University Road', status: 'Recommended', eta: '8 min', distance: '1.2 km', color: '#2d8b68', points: [PUNE, [18.524, 73.851], shelters[0].position] },
-  { id: 'B', name: 'Jangli Maharaj Road', status: 'Clear', eta: '11 min', distance: '1.8 km', color: '#378add', points: [PUNE, [18.5228, 73.849], [18.527, 73.846], shelters[0].position] },
-  { id: 'C', name: 'Riverside Road', status: 'Avoid', eta: '19 min', distance: '2.4 km', color: '#d85c4a', points: [PUNE, [18.518, 73.862], [18.525, 73.858], shelters[0].position] },
-]
-
-const navItems = [
-  { to: '/', icon: Home, label: 'Overview' },
-  { to: '/risk-map', icon: Map, label: 'Risk map' },
-  { to: '/routes', icon: Navigation, label: 'Safe routes' },
-  { to: '/scenario-lab', icon: SlidersHorizontal, label: 'Scenario lab' },
-  { to: '/safety', icon: BookOpen, label: 'Safety guide' },
-]
-
-function Logo() {
-  return <div className="brand"><div className="brand-mark"><Shield aria-hidden="true" /></div><div><strong>RAKSHAK</strong><span>AI safety network</span></div></div>
+function formatDate(value, options = {}) {
+  if (!value) return 'Not provided'
+  return new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', ...options }).format(new Date(value))
 }
 
-function RiskPill({ score = 62, compact = false }) {
-  const level = score >= 75 ? 'critical' : score >= 50 ? 'high' : score >= 20 ? 'moderate' : 'safe'
-  return <span className={`risk-pill ${level} ${compact ? 'compact' : ''}`}><span className="status-dot" />{level} risk{!compact && ` · ${score}%`}</span>
+function metric(item, fallbackUnit = '') {
+  if (!item || item.value === null || item.value === undefined) return null
+  return `${item.value}${item.unit ? ` ${item.unit}` : fallbackUnit}`
+}
+
+function useLiveLocation() {
+  const [state, setState] = useState({ status: 'locating', coordinates: null, error: '' })
+
+  const requestLocation = useCallback(() => {
+    if (!navigator.geolocation) {
+      setState({ status: 'error', coordinates: null, error: 'This browser does not support location services.' })
+      return
+    }
+    setState((current) => ({ ...current, status: 'locating', error: '' }))
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => setState({
+        status: 'ready',
+        coordinates: { latitude: coords.latitude, longitude: coords.longitude, accuracy: coords.accuracy },
+        error: '',
+      }),
+      (error) => setState({
+        status: 'error',
+        coordinates: null,
+        error: error.code === 1
+          ? 'Location permission is required for live local analysis. Enable it in your browser settings and retry.'
+          : 'Your current location could not be determined. Check location services and retry.',
+      }),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+    )
+  }, [])
+
+  useEffect(() => {
+    const task = window.setTimeout(requestLocation, 0)
+    return () => window.clearTimeout(task)
+  }, [requestLocation])
+  return { ...state, requestLocation }
+}
+
+function Logo({ compact = false }) {
+  return <div className="brand"><span className="brand-shield"><Shield /></span>{!compact && <span><strong>RAKSHAK</strong><small>AI SAFETY NETWORK</small></span>}</div>
 }
 
 function AppShell() {
-  const [menuOpen, setMenuOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+  const [mobileOpen, setMobileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const liveLocation = useLiveLocation()
   const location = useLocation()
   const navigate = useNavigate()
   const { user, logout } = useAuth()
-
-  useEffect(() => { setMenuOpen(false); window.scrollTo({ top: 0, behavior: 'smooth' }) }, [location.pathname])
+  const [workspace, setWorkspace] = useState(() => {
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(WORKSPACE_SESSION_KEY))
+      return stored?.userId === user?.id ? stored : { userId: user?.id, weather: null, analysis: null, coordinates: null }
+    } catch {
+      return { userId: user?.id, weather: null, analysis: null, coordinates: null }
+    }
+  })
 
   useEffect(() => {
-    const context = document.modelContext
-    if (!context?.registerTool) return undefined
-    const lifecycle = new AbortController()
-    const pages = { overview: '/', risk_map: '/risk-map', safe_routes: '/routes', scenario_lab: '/scenario-lab', safety_guide: '/safety' }
-    Promise.resolve(context.registerTool({
-      name: 'navigate_rakshak',
-      title: 'Open a Rakshak AI workspace',
-      description: 'Navigate to a primary Rakshak AI workspace without changing stored data.',
-      inputSchema: { type: 'object', properties: { page: { type: 'string', enum: Object.keys(pages) } }, required: ['page'], additionalProperties: false },
-      annotations: { readOnlyHint: true, untrustedContentHint: false },
-      execute(input) {
-        if (!input || !pages[input.page]) throw new Error('Choose a valid Rakshak AI page.')
-        navigate(pages[input.page])
-        return { page: input.page, path: pages[input.page] }
-      },
-    }, { signal: lifecycle.signal })).catch(() => {})
-    return () => lifecycle.abort()
-  }, [navigate])
+    sessionStorage.setItem(WORKSPACE_SESSION_KEY, JSON.stringify(workspace))
+  }, [workspace])
 
-  return <div className="app-shell">
-    <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
-      <div className="sidebar-head"><Logo /><button className="icon-button mobile-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><X /></button></div>
-      <nav aria-label="Primary navigation">
-        <span className="nav-label">COMMAND CENTRE</span>
-        {navItems.map(({ to, icon: Icon, label }) => <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => isActive ? 'nav-item active' : 'nav-item'}><Icon /><span>{label}</span><ChevronRight className="nav-chevron" /></NavLink>)}
-      </nav>
-      <div className="sidebar-bottom">
-        <div className="preparedness"><div className="preparedness-top"><span>Preparedness score</span><strong>78%</strong></div><div className="progress"><span style={{ width: '78%' }} /></div><small>2 actions left to complete</small></div>
-        <a className="emergency-link" href="tel:112"><Phone /><span><small>Emergency helpline</small><strong>Call 112</strong></span></a>
-        <button className="profile-row" onClick={logout} title="Sign out"><span className="avatar">{user?.name?.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase() || 'RA'}</span><span><strong>{user?.name || 'Rakshak user'}</strong><small>{user?.location?.city || 'Pune'}, {user?.location?.state || 'Maharashtra'} · Sign out</small></span><Settings /></button>
-      </div>
-    </aside>
-    {menuOpen && <button className="scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
+  const signOut = async () => {
+    sessionStorage.removeItem(WORKSPACE_SESSION_KEY)
+    await logout()
+    navigate('/auth', { replace: true })
+  }
 
-    <main className="main-area">
-      <header className="topbar">
-        <button className="icon-button menu-button" onClick={() => setMenuOpen(true)} aria-label="Open navigation"><Menu /></button>
-        <div className="location-chip"><MapPin /><span><small>MONITORING</small><strong>Pune, Maharashtra</strong></span></div>
-        <div className="topbar-actions">
-          <button className="search-button"><Search /><span>Search anything</span><kbd>⌘ K</kbd></button>
-          <div className="notification-wrap">
-            <button className="icon-button notification-button" onClick={() => setNotificationsOpen(!notificationsOpen)} aria-label="Open notifications"><Bell /><span /></button>
-            {notificationsOpen && <div className="notification-popover"><div className="popover-head"><strong>Live notifications</strong><button onClick={() => setNotificationsOpen(false)} aria-label="Close"><X /></button></div>{alerts.slice(0,2).map((alert) => <div className="popover-alert" key={alert.id}><span className={`alert-dot ${alert.level}`} /><div><strong>{alert.title}</strong><small>{alert.time}</small></div></div>)}</div>}
+  const alerts = workspace.weather?.alerts || []
+  const alertsAvailable = workspace.weather?.availability?.governmentAlerts
+
+  return <LocationContext.Provider value={liveLocation}>
+    <WorkspaceContext.Provider value={{ workspace, setWorkspace }}><div className={`workspace ${collapsed ? 'sidebar-collapsed' : ''}`}>
+      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}>
+        <div className="sidebar-header">
+          <Logo compact={collapsed} />
+          <button className="sidebar-toggle desktop-only" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>{collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</button>
+          <button className="sidebar-toggle mobile-only" onClick={() => setMobileOpen(false)} aria-label="Close sidebar"><X /></button>
+        </div>
+
+        <nav className="sidebar-nav" aria-label="Primary navigation">
+          {!collapsed && <span className="nav-caption">INTELLIGENCE</span>}
+          <NavLink to="/" end onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} title="Live analysis"><LocateFixed /><span>Live analysis</span><ChevronRight /></NavLink>
+          <NavLink to="/what-if" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`} title="What If?"><MessageSquareText /><span>What If?</span><ChevronRight /></NavLink>
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="account-row"><span className="avatar">{user?.name?.split(' ').map((word) => word[0]).join('').slice(0, 2).toUpperCase() || 'RA'}</span>{!collapsed && <span className="account-copy"><strong>{user?.name}</strong><small>{user?.email}</small></span>}</div>
+          <button className="logout-button" onClick={signOut} title="Log out"><LogOut /><span>Log out</span></button>
+        </div>
+      </aside>
+      {mobileOpen && <button className="sidebar-scrim" aria-label="Close sidebar" onClick={() => setMobileOpen(false)} />}
+
+      <main className="main-shell">
+        <header className="topbar">
+          <button className="mobile-menu" onClick={() => setMobileOpen(true)} aria-label="Open sidebar"><Menu /></button>
+          <div className="topbar-location"><span className={`live-dot ${liveLocation.status}`} /><span><small>LIVE POSITION</small><strong>{liveLocation.status === 'ready' ? `${liveLocation.coordinates.latitude.toFixed(5)}, ${liveLocation.coordinates.longitude.toFixed(5)}` : liveLocation.status === 'locating' ? 'Locating…' : 'Location unavailable'}</strong></span></div>
+          <div className="topbar-actions">
+            <div className="alert-notification">
+              <button className={`notification-button ${alerts.length ? 'has-alerts' : ''}`} onClick={() => setNotificationsOpen((open) => !open)} aria-label="Government weather alerts" aria-expanded={notificationsOpen}><Bell />{alerts.length > 0 && <span>{alerts.length > 9 ? '9+' : alerts.length}</span>}</button>
+              {notificationsOpen && <div className="notification-panel">
+                <header><div><span className="eyebrow">OFFICIAL FEED</span><strong>Government weather alerts</strong></div><button onClick={() => setNotificationsOpen(false)} aria-label="Close alerts"><X /></button></header>
+                {alerts.length > 0 ? <div className="notification-list">{alerts.map((alert) => <article key={alert.id}><span><AlertTriangle /></span><div><strong>{alert.description || alert.category}</strong>{alert.area && <p>{alert.area}</p>}<small>{alert.effectiveAt ? `Effective ${formatDate(alert.effectiveAt)}` : alert.source || 'Official alert feed'}{alert.expiresAt ? ` · Expires ${formatDate(alert.expiresAt)}` : ''}</small>{alert.link && <a href={alert.link} target="_blank" rel="noreferrer">View official details <ArrowRight /></a>}</div></article>)}</div> : <div className="notification-empty"><Shield /><strong>{alertsAvailable === false ? 'Alert feed unavailable' : workspace.weather ? 'No active alert returned' : 'Live feed not loaded yet'}</strong><p>{alertsAvailable === false ? 'The current AccuWeather subscription did not provide the government-alert feed.' : workspace.weather ? 'No active government weather alert was returned for the resolved location. Continue following local authorities.' : 'Open Live analysis to load the current alert feed for your location.'}</p></div>}
+                {workspace.weather?.fetchedAt && <footer>Feed checked {formatDate(workspace.weather.fetchedAt)}</footer>}
+              </div>}
+            </div>
+            <div className="topbar-meta"><Shield /><span>5 km awareness radius</span></div>
           </div>
-          <span className="live-indicator"><span /> Live data</span>
-        </div>
-      </header>
-      <Routes>
-        <Route path="/" element={<Dashboard />} />
-        <Route path="/risk-map" element={<RiskMapPage />} />
-        <Route path="/routes" element={<RoutesPage />} />
-        <Route path="/scenario-lab" element={<ScenarioLab />} />
-        <Route path="/safety" element={<SafetyGuide />} />
-      </Routes>
-    </main>
+        </header>
+        <Routes location={location}>
+          <Route path="/" element={<LiveAnalysisPage />} />
+          <Route path="/what-if" element={<WhatIfPage />} />
+        </Routes>
+      </main>
+    </div></WorkspaceContext.Provider>
+  </LocationContext.Provider>
+}
+
+function LocationGate({ children }) {
+  const location = useContext(LocationContext)
+  if (location.status === 'ready') return children
+  return <div className="state-screen">
+    <div className="state-card">
+      <span className="state-icon"><Navigation /></span>
+      <span className="eyebrow">LOCATION REQUIRED</span>
+      <h1>{location.status === 'locating' ? 'Finding your live position…' : 'Location access is off.'}</h1>
+      <p>{location.status === 'locating' ? 'Rakshak uses your browser position only to request local conditions from the backend.' : location.error}</p>
+      {location.status === 'locating' ? <div className="loading-line"><span /></div> : <button className="primary-action" onClick={location.requestLocation}><LocateFixed />Try location again</button>}
+    </div>
   </div>
 }
 
-function PageHeader({ eyebrow, title, description, action }) {
-  return <div className="page-header"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1>{description && <p>{description}</p>}</div>{action}</div>
+function MapRecenter({ center }) {
+  const map = useMap()
+  useEffect(() => { map.setView(center, 13) }, [center, map])
+  return null
 }
 
-function Dashboard() {
-  const navigate = useNavigate()
-  const [weather, setWeather] = useState({ temperature: 24, condition: 'Cloudy with light rain', humidity: 82, rainProbability: 72, source: 'demo' })
-  const [advice, setAdvice] = useState([
-    'Keep phones charged and place medicines and identity documents in a waterproof pouch.',
-    'Avoid underpasses and low-lying roads if rainfall becomes heavy.',
-    'Share your planned route with a trusted contact before leaving.',
-  ])
-  const [adviceLoading, setAdviceLoading] = useState(false)
+function AreaMap({ weather }) {
+  const center = [weather.requestedCoordinates.latitude, weather.requestedCoordinates.longitude]
+  const resolved = [weather.resolvedCoordinates.latitude, weather.resolvedCoordinates.longitude]
+  return <div className="area-map">
+    <MapContainer center={center} zoom={13} scrollWheelZoom>
+      <MapRecenter center={center} />
+      <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+      <Circle center={center} radius={5000} pathOptions={{ color: '#ef7f4d', weight: 2, fillColor: '#f49a70', fillOpacity: 0.12 }} />
+      <CircleMarker center={center} radius={8} pathOptions={{ color: '#fff', weight: 3, fillColor: '#0b5960', fillOpacity: 1 }}><Tooltip permanent direction="top" offset={[0, -10]}>Your live position</Tooltip></CircleMarker>
+      {(resolved[0] !== center[0] || resolved[1] !== center[1]) && <CircleMarker center={resolved} radius={6} pathOptions={{ color: '#fff', weight: 2, fillColor: '#ef7f4d', fillOpacity: 1 }}><Tooltip>AccuWeather reporting location</Tooltip></CircleMarker>}
+    </MapContainer>
+    <div className="map-badge"><span /><div><strong>5 km live context</strong><small>Circle is geographic context—not a predicted impact zone</small></div></div>
+  </div>
+}
+
+function LiveAnalysisPage() {
+  return <LocationGate><LiveAnalysisContent /></LocationGate>
+}
+
+function LiveAnalysisContent() {
+  const { coordinates, requestLocation } = useContext(LocationContext)
+  const { workspace, setWorkspace } = useContext(WorkspaceContext)
+  const weather = workspace.weather
+  const analysis = workspace.analysis
+  const [loading, setLoading] = useState(() => !workspace.weather)
+  const [error, setError] = useState('')
+  const [analysisBusy, setAnalysisBusy] = useState(false)
+  const [analysisError, setAnalysisError] = useState('')
+
+  const loadWeather = useCallback(async (clearAnalysis = false) => {
+    setLoading(true); setError('')
+    try {
+      const params = new URLSearchParams({ lat: coordinates.latitude, lon: coordinates.longitude })
+      const data = await apiRequest(`/live-analysis?${params}`)
+      const { providerResponse, ...weatherSnapshot } = data.weather
+      console.groupCollapsed(`[Rakshak] AccuWeather response · ${new Date(data.weather.fetchedAt).toLocaleString()}`)
+      console.info('Raw AccuWeather payload', providerResponse)
+      console.info('Normalized data used by the interface', weatherSnapshot)
+      console.groupEnd()
+      setWorkspace((current) => ({
+        ...current,
+        weather: weatherSnapshot,
+        coordinates: { latitude: coordinates.latitude, longitude: coordinates.longitude },
+        analysis: clearAnalysis ? null : current.analysis,
+      }))
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally { setLoading(false) }
+  }, [coordinates.latitude, coordinates.longitude, setWorkspace])
 
   useEffect(() => {
-    apiRequest('/weather').then(setWeather).catch(() => {})
-    apiRequest('/advice', { method: 'POST', body: JSON.stringify({ location: 'Pune, Maharashtra', risk: 62, disaster: 'urban flood', context: 'Heavy rainfall watch and river level rising.' }) })
-      .then((data) => setAdvice(data.advice)).catch(() => {})
+    const cached = workspace.coordinates
+    const sameLocation = cached && Math.abs(cached.latitude - coordinates.latitude) < 0.0001 && Math.abs(cached.longitude - coordinates.longitude) < 0.0001
+    if (workspace.weather && sameLocation) return undefined
+    const task = window.setTimeout(() => loadWeather(true), 0)
+    return () => window.clearTimeout(task)
+  }, [coordinates.latitude, coordinates.longitude, loadWeather, workspace.coordinates, workspace.weather])
+
+  const runAnalysis = async () => {
+    setAnalysisBusy(true); setAnalysisError('')
+    try {
+      const data = await apiRequest('/analysis', { method: 'POST', body: JSON.stringify({ latitude: coordinates.latitude, longitude: coordinates.longitude }) })
+      console.groupCollapsed(`[Rakshak] AccuWeather response used for deep analysis · ${new Date(data.weather.fetchedAt).toLocaleString()}`)
+      console.info(data.weather)
+      console.groupEnd()
+      setWorkspace((current) => ({ ...current, weather: data.weather, analysis: data, coordinates: { latitude: coordinates.latitude, longitude: coordinates.longitude } }))
+    } catch (requestError) { setAnalysisError(requestError.message) }
+    finally { setAnalysisBusy(false) }
+  }
+
+  if (loading && !weather) return <PageLoading label="Requesting live AccuWeather conditions…" />
+  if (error && !weather) return <ErrorState title="Live data could not be loaded" message={error} onRetry={() => loadWeather(true)} secondary={requestLocation} />
+  if (!weather) return null
+
+  const current = weather.current
+  const forecast = weather.forecast
+  const title = [weather.location.name, weather.location.area].filter(Boolean).join(', ')
+  const metrics = [
+    { icon: Thermometer, label: 'Temperature', value: metric(current?.temperature), note: current?.realFeel ? `Feels like ${metric(current.realFeel)}` : null },
+    { icon: Droplets, label: 'Humidity', value: current?.humidity === null || current?.humidity === undefined ? null : `${current.humidity}%`, note: current?.dewPoint ? `Dew point ${metric(current.dewPoint)}` : null },
+    { icon: Wind, label: 'Wind', value: metric(current?.wind?.speed), note: [current?.wind?.direction, current?.wind?.gust ? `Gust ${metric(current.wind.gust)}` : null].filter(Boolean).join(' · ') },
+    { icon: Eye, label: 'Visibility', value: metric(current?.visibility), note: current?.cloudCover === null || current?.cloudCover === undefined ? null : `${current.cloudCover}% cloud cover` },
+    { icon: Gauge, label: 'Pressure', value: metric(current?.pressure), note: null },
+    { icon: Sun, label: 'UV index', value: current?.uvIndex === null || current?.uvIndex === undefined ? null : String(current.uvIndex), note: current?.uvText },
+  ].filter((item) => item.value)
+
+  return <div className="page live-page">
+    <section className="page-intro">
+      <div><span className="eyebrow">LIVE ANALYSIS</span><h1>Conditions around you, without the guesswork.</h1><p>Current observations and forecasts resolved from your browser location by AccuWeather. The map shows a 5 km awareness radius.</p></div>
+      <button className="refresh-button" onClick={() => loadWeather(false)}><RefreshCw />Refresh live data</button>
+    </section>
+
+    <section className="current-hero">
+      <div className="hero-weather">
+        <span className="weather-symbol"><Gauge /></span>
+        <div><span className="source-label"><span /> LIVE · ACCUWEATHER</span><h2>{current?.text || forecast?.headline || 'Live weather response received'}</h2><p><MapPin />{title || 'Resolved reporting location'} · {current?.observedAt ? `Observed ${formatDate(current.observedAt)}` : `Fetched ${formatDate(weather.fetchedAt)}`}</p></div>
+      </div>
+      {current?.temperature && <div className="hero-temperature"><strong>{current.temperature.value}°</strong><span>{current.temperature.unit || 'C'}</span></div>}
+      <div className="hero-actions"><button className="analysis-button" disabled={analysisBusy} onClick={runAnalysis}>{analysisBusy ? <RefreshCw className="spin" /> : <Sparkles />}{analysisBusy ? 'Analysing live context…' : 'Run in-depth AI analysis'}<ArrowRight /></button><small>Rakshak refreshes the server-side weather context before every analysis</small></div>
+    </section>
+
+    <div className="content-grid">
+      <div className="content-main">
+        <AreaMap weather={weather} />
+        {metrics.length > 0 && <section className="metrics-panel"><SectionHead eyebrow="CURRENT OBSERVATIONS" title="Measured at the reporting location" meta={`${metrics.length} live fields`} /><div className="metrics-grid">{metrics.map((item) => <Metric key={item.label} {...item} />)}</div></section>}
+        {weather.hourly.length > 0 && <HourlyForecast hours={weather.hourly} />}
+        {error && <InlineError message={error} />}
+        {analysisError && <InlineError message={analysisError} />}
+        {analysis && <AIAnalysis result={analysis} />}
+      </div>
+      <aside className="data-rail">
+        <section className="rail-card"><SectionHead eyebrow="TODAY" title="Forecast" />{forecast ? <><p className="forecast-headline">{forecast.headline || forecast.day?.text}</p><div className="temperature-range"><span><small>LOW</small><strong>{metric(forecast.minTemperature) || '—'}</strong></span><i /><span><small>HIGH</small><strong>{metric(forecast.maxTemperature) || '—'}</strong></span></div><ForecastRow label="Rain probability" value={forecast.day?.rainProbability} suffix="%" /><ForecastRow label="Thunderstorm" value={forecast.day?.thunderstormProbability} suffix="%" /><ForecastRow label="Precipitation" value={forecast.day?.precipitationProbability} suffix="%" />{forecast.link && <a className="source-link" href={forecast.link} target="_blank" rel="noreferrer">View source forecast <ArrowRight /></a>}</> : <Unavailable text="Daily forecast was not available to this API key." />}</section>
+      </aside>
+    </div>
+  </div>
+}
+
+function SectionHead({ eyebrow, title, meta }) {
+  return <div className="section-head"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2></div>{meta && <small>{meta}</small>}</div>
+}
+
+function Metric({ icon: Icon, label, value, note }) {
+  return <article className="metric"><span><Icon /></span><div><small>{label}</small><strong>{value}</strong>{note && <p>{note}</p>}</div></article>
+}
+
+function ForecastRow({ label, value, suffix }) {
+  if (value === null || value === undefined) return null
+  return <div className="forecast-row"><span>{label}</span><strong>{value}{suffix}</strong></div>
+}
+
+function HourlyForecast({ hours }) {
+  return <section className="hourly-panel"><SectionHead eyebrow="NEXT 12 HOURS" title="Hourly outlook" meta="AccuWeather forecast" /><div className="hourly-scroll">{hours.map((hour) => <article key={hour.at}><time>{new Intl.DateTimeFormat('en-IN', { hour: 'numeric' }).format(new Date(hour.at))}</time><Gauge /><strong>{metric(hour.temperature) || '—'}</strong><span>{hour.precipitationProbability ?? '—'}% precip.</span><small>{hour.text}</small></article>)}</div></section>
+}
+
+function AIAnalysis({ result }) {
+  const { analysis } = result
+  const actionGroups = [
+    { key: 'now', label: 'Do now', tone: 'now' },
+    { key: 'monitor', label: 'Monitor next', tone: 'monitor' },
+    { key: 'avoid', label: 'Avoid', tone: 'avoid' },
+  ]
+  return <section className="ai-result">
+    <div className="ai-result-head"><span><Sparkles /></span><div><span className="eyebrow">RAKSHAK INTELLIGENCE · LIVE CONTEXT</span><h2>{analysis.title}</h2><p>{analysis.summary}</p></div><div className={`risk-score ${analysis.level}`}><strong>{analysis.score}</strong><small>{analysis.level} context</small><em>{analysis.confidence || '—'} confidence</em></div></div>
+
+    {analysis.timeHorizons?.length > 0 && <div className="analysis-section timeline-section"><div className="analysis-section-title"><span className="eyebrow">TIME-BASED OUTLOOK</span><h3>How the situation may develop</h3></div><div className="analysis-timeline">{analysis.timeHorizons.map((item, index) => <article key={item.period}><span className="timeline-marker">{index + 1}</span><small>{item.period}</small><strong>{item.assessment}</strong><ul>{item.signals?.map((signal) => <li key={signal}>{signal}</li>)}</ul></article>)}</div></div>}
+
+    {analysis.hazards?.length > 0 && <div className="analysis-section"><div className="analysis-section-title"><span className="eyebrow">EVIDENCE REVIEW</span><h3>Hazard-by-hazard assessment</h3></div><div className="hazard-table"><div className="hazard-table-head"><span>Hazard</span><span>Status</span><span>Evidence from live data</span><span>What it means locally</span></div>{analysis.hazards.map((hazard) => <article key={`${hazard.name}-${hazard.evidence}`}><strong>{hazard.name}</strong><span><i className={hazard.status} />{hazard.status}</span><p>{hazard.evidence}</p><p>{hazard.implication}</p></article>)}</div></div>}
+
+    <div className="analysis-section actions-section"><div className="analysis-section-title"><span className="eyebrow">DECISION SUPPORT</span><h3>Practical next actions</h3></div><div className="action-groups">{actionGroups.map((group) => <article className={group.tone} key={group.key}><h4>{group.label}</h4><ol>{analysis.actions?.[group.key]?.map((action) => <li key={action}>{action}</li>)}</ol></article>)}</div></div>
+
+    {analysis.alertAssessment && <div className={`alert-assessment ${analysis.alertAssessment.status}`}><Shield /><div><strong>Official alert feed</strong><p>{analysis.alertAssessment.summary}</p></div></div>}
+    {analysis.uncertainties?.length > 0 && <div className="uncertainties"><AlertTriangle /><p><strong>Limits of this analysis:</strong> {analysis.uncertainties.join(' ')}</p></div>}
+    <footer>Generated {formatDate(result.generatedAt)} from a fresh AccuWeather response. Rakshak guidance is decision support, not an official warning.</footer>
+  </section>
+}
+
+function WhatIfPage() {
+  return <LocationGate><WhatIfContent /></LocationGate>
+}
+
+function WhatIfContent() {
+  const { coordinates } = useContext(LocationContext)
+  const [messages, setMessages] = useState([])
+  const [draft, setDraft] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const endRef = useRef(null)
+
+  useEffect(() => {
+    apiRequest('/what-if').then((data) => setMessages(data.messages)).catch((requestError) => setError(requestError.message)).finally(() => setLoading(false))
   }, [])
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages, sending])
 
-  const refreshAdvice = () => {
-    setAdviceLoading(true)
-    setTimeout(() => { setAdvice((items) => [...items.slice(1), items[0]]); setAdviceLoading(false) }, 650)
+  const submit = async (event) => {
+    event.preventDefault()
+    const question = draft.trim()
+    if (!question || sending) return
+    setDraft(''); setSending(true); setError('')
+    const optimistic = { _id: `pending-${Date.now()}`, role: 'user', content: question, createdAt: new Date().toISOString() }
+    setMessages((current) => [...current, optimistic])
+    try {
+      const data = await apiRequest('/what-if/messages', { method: 'POST', body: JSON.stringify({ message: question, latitude: coordinates.latitude, longitude: coordinates.longitude }) })
+      setMessages((current) => [...current.filter((message) => message._id !== optimistic._id), ...data.messages])
+    } catch (requestError) {
+      setMessages((current) => current.filter((message) => message._id !== optimistic._id))
+      setDraft(question); setError(requestError.message)
+    } finally { setSending(false) }
   }
 
-  return <div className="page dashboard-page">
-    <PageHeader eyebrow="SATURDAY, 26 SEPTEMBER" title="Good morning, Prem." description="Here’s what needs your attention around Pune right now." action={<button className="primary-button" onClick={() => navigate('/risk-map')}><LocateFixed />View live risk map</button>} />
+  const clearHistory = async () => {
+    if (!window.confirm('Delete your saved What If conversation? This cannot be undone.')) return
+    try { await apiRequest('/what-if', { method: 'DELETE' }); setMessages([]); setError('') }
+    catch (requestError) { setError(requestError.message) }
+  }
 
-    <section className="risk-hero">
-      <div className="risk-hero-copy">
-        <div className="hero-icon"><Waves /></div>
-        <div><RiskPill score={62} /><h2>Stay alert for urban flooding</h2><p>Heavy rainfall and rising river levels may affect low-lying roads this evening. No evacuation order is active.</p><div className="hero-actions"><button className="light-button" onClick={() => navigate('/safety')}>View safety actions <ArrowRight /></button><span><Activity /> Updated 4 min ago</span></div></div>
+  return <div className="page what-if-page">
+    <section className="page-intro chat-intro"><div><span className="eyebrow">WHAT IF?</span><h1>Explore a scenario. Keep it grounded.</h1><p>Ask how a possible event could affect your current area. Every answer uses a fresh AccuWeather context and your recent saved conversation.</p></div>{messages.length > 0 && <button className="clear-button" onClick={clearHistory}><Trash2 />Clear history</button>}</section>
+    <section className="chat-shell">
+      <header className="chat-context"><span className="bot-orb"><Bot /></span><div><strong>Rakshak scenario analyst</strong><small><span /> Live weather context · 5 km awareness radius · History stored in MongoDB</small></div><div className="coordinates"><Compass />{coordinates.latitude.toFixed(4)}, {coordinates.longitude.toFixed(4)}</div></header>
+      <div className="chat-body">
+        {loading ? <PageLoading label="Loading your saved conversation…" compact /> : messages.length === 0 ? <div className="empty-chat"><span><MessageSquareText /></span><h2>Your scenario workspace is ready.</h2><p>Ask a specific hypothetical about weather or disaster preparedness. No example scenarios are preloaded, so everything shown here comes from your questions and live context.</p></div> : messages.map((message) => <article key={message._id || `${message.role}-${message.createdAt}`} className={`message ${message.role}`}><span className="message-avatar">{message.role === 'assistant' ? <Bot /> : 'YOU'}</span><div><header><strong>{message.role === 'assistant' ? 'Rakshak AI' : 'You'}</strong><time>{message.createdAt ? formatDate(message.createdAt) : ''}</time></header><p>{message.content}</p>{message.role === 'assistant' && <small>Generated using refreshed live weather context{message.weatherFetchedAt ? ` from ${formatDate(message.weatherFetchedAt)}` : ''}</small>}</div></article>)}
+        {sending && <article className="message assistant"><span className="message-avatar"><Bot /></span><div><header><strong>Rakshak AI</strong></header><div className="typing"><i /><i /><i /></div><small>Refreshing AccuWeather and evaluating your scenario…</small></div></article>}
+        <div ref={endRef} />
       </div>
-      <div className="risk-gauge" style={{ '--score': 62 }}><div><strong>62</strong><small>OUT OF 100</small></div></div>
+      {error && <InlineError message={error} />}
+      <form className="chat-composer" onSubmit={submit}><textarea value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={2000} rows="2" placeholder="Ask what could happen in a specific scenario…" onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit() } }} /><div><span>{draft.length}/2000 · Enter to send · Shift+Enter for a new line</span><button disabled={!draft.trim() || sending}><Send />Send question</button></div></form>
+      <footer className="chat-disclaimer"><Shield />AI scenario analysis can be wrong. For an active emergency, call 112 and follow official local instructions.</footer>
     </section>
-
-    <section className="metric-grid" aria-label="Situation overview">
-      <MetricCard icon={CloudRain} tone="blue" label="Rain probability" value={`${weather.rainProbability ?? 72}%`} meta={`${weather.condition || 'Weather update'} · today`} />
-      <MetricCard icon={Siren} tone="orange" label="Active alerts" value="03" meta="1 high priority" />
-      <MetricCard icon={Shield} tone="green" label="Nearest shelter" value="1.2 km" meta="8 min via safe route" />
-      <MetricCard icon={RouteIcon} tone="purple" label="Available routes" value="02" meta="1 route to avoid" />
-    </section>
-
-    <div className="dashboard-grid">
-      <div className="dashboard-main">
-        <SectionHeading title="Live alerts" note="For your monitored area" action={<button className="text-button">View all <ArrowRight /></button>} />
-        <div className="alerts-list">{alerts.map((alert) => <AlertRow key={alert.id} alert={alert} />)}</div>
-
-        <section className="ai-panel">
-          <div className="ai-panel-head"><div className="ai-title"><span><Sparkles /></span><div><small>RAKSHAK INTELLIGENCE</small><h2>Your safety brief</h2></div></div><button className="outline-button" onClick={refreshAdvice} disabled={adviceLoading}><Bot />{adviceLoading ? 'Updating…' : 'Refresh advice'}</button></div>
-          <div className="advice-list">{advice.map((item, index) => <div className="advice-item" key={item}><span>{String(index + 1).padStart(2, '0')}</span><p>{item}</p><Check /></div>)}</div>
-          <p className="ai-disclaimer">AI guidance supports—never replaces—official instructions from local authorities.</p>
-        </section>
-      </div>
-
-      <aside className="dashboard-rail">
-        <SectionHeading title="Your area" note="Shivajinagar · 411005" />
-        <div className="mini-map-card" onClick={() => navigate('/risk-map')} role="button" tabIndex="0">
-          <MapContainer center={PUNE} zoom={12} zoomControl={false} dragging={false} scrollWheelZoom={false} doubleClickZoom={false} attributionControl={false}>
-            <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <Circle center={[18.52, 73.86]} radius={2600} pathOptions={{ color: '#e2784e', fillColor: '#f1a162', fillOpacity: .22, weight: 2 }} />
-            <CircleMarker center={PUNE} radius={8} pathOptions={{ color: '#fff', fillColor: '#0b2730', fillOpacity: 1, weight: 3 }} />
-          </MapContainer>
-          <div className="map-card-footer"><span><span className="pulse-dot" />Monitoring a 5 km radius</span><ArrowRight /></div>
-        </div>
-        <div className="shelter-card"><div className="shelter-icon"><Building2 /></div><div><small>NEAREST SAFE PLACE</small><h3>{shelters[0].name}</h3><p><MapPin /> {shelters[0].distance} away · {shelters[0].eta}</p><button onClick={() => navigate('/routes')}>Get safest route <Navigation /></button></div></div>
-        <div className="weather-card"><div><span className="weather-temp">{Math.round(weather.temperature ?? 24)}°</span><div><strong>{weather.condition || 'Weather update'}</strong><small>Feels like {Math.round(weather.feelsLike ?? 25)}°</small></div></div><div className="weather-stats"><span><Droplets /> {weather.humidity ?? 82}% humidity</span><span><CloudRain /> {weather.rainProbability ?? 72}% rain</span></div><small className="data-source">{weather.source === 'accuweather' ? 'Live via AccuWeather' : 'Demo weather · add API key for live data'}</small></div>
-      </aside>
-    </div>
   </div>
 }
 
-function MetricCard({ icon: Icon, tone, label, value, meta }) {
-  return <article className="metric-card"><div className={`metric-icon ${tone}`}><Icon /></div><div><span>{label}</span><strong>{value}</strong><small>{meta}</small></div><ChevronRight /></article>
+function PageLoading({ label, compact = false }) {
+  return <div className={`page-loading ${compact ? 'compact' : ''}`}><span className="loader-ring" /><strong>{label}</strong><small>No fallback or sample data will be shown.</small></div>
 }
 
-function SectionHeading({ title, note, action }) {
-  return <div className="section-heading"><div><h2>{title}</h2>{note && <p>{note}</p>}</div>{action}</div>
+function ErrorState({ title, message, onRetry, secondary }) {
+  return <div className="state-screen"><div className="state-card error"><span className="state-icon"><AlertTriangle /></span><span className="eyebrow">REAL DATA UNAVAILABLE</span><h1>{title}</h1><p>{message}</p><div className="state-actions"><button className="primary-action" onClick={onRetry}><RefreshCw />Retry request</button>{secondary && <button className="secondary-action" onClick={secondary}><LocateFixed />Refresh location</button>}</div></div></div>
 }
 
-function AlertRow({ alert }) {
-  const Icon = alert.icon
-  return <button className="alert-row"><span className={`alert-icon ${alert.level}`}><Icon /></span><span className="alert-content"><span className="alert-title-line"><strong>{alert.title}</strong><span className={`severity ${alert.level}`}>{alert.level}</span></span><small>{alert.detail}</small><span className="alert-meta"><MapPin />{alert.area}<i />{alert.time}</span></span><ChevronRight /></button>
-}
-
-function RiskMapPage() {
-  const [layer, setLayer] = useState('flood')
-  const [range, setRange] = useState('24h')
-  const [events, setEvents] = useState([])
-
-  useEffect(() => { apiRequest('/earthquakes').then((data) => setEvents(data.events || [])).catch(() => {}) }, [])
-
-  const zones = {
-    flood: [{ center: [18.514, 73.871], radius: 3200, color: '#e7774e' }, { center: [18.54, 73.83], radius: 1900, color: '#edaa58' }],
-    landslide: [{ center: [18.49, 73.79], radius: 2400, color: '#c19543' }],
-    tsunami: [],
-  }
-
-  return <div className="page map-page">
-    <PageHeader eyebrow="LIVE SITUATION MAP" title="Risk intelligence, block by block." description="Explore active hazards, forecast windows, and recent seismic activity around your location." action={<button className="primary-button"><LocateFixed />Center on me</button>} />
-    <div className="map-toolbar"><div className="segmented" aria-label="Risk layer">{['flood', 'landslide', 'earthquake', 'tsunami'].map((item) => <button key={item} className={layer === item ? 'active' : ''} onClick={() => setLayer(item)}>{item === 'flood' && <Droplets />}{item === 'landslide' && <TriangleAlert />}{item === 'earthquake' && <Activity />}{item === 'tsunami' && <Waves />}{item}</button>)}</div><div className="segmented compact">{['Now', '24h', '7d'].map((item) => <button key={item} className={range === item.toLowerCase() ? 'active' : ''} onClick={() => setRange(item.toLowerCase())}>{item}</button>)}</div></div>
-    <div className="risk-map-layout">
-      <div className="full-map">
-        <MapContainer center={PUNE} zoom={11} scrollWheelZoom>
-          <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-          {(zones[layer] || []).map((zone, index) => <Circle key={index} center={zone.center} radius={zone.radius} pathOptions={{ color: zone.color, fillColor: zone.color, fillOpacity: .25, weight: 2 }}><Popup><strong>{layer} risk zone</strong><br />Forecast window: {range}</Popup></Circle>)}
-          {layer === 'earthquake' && events.map((event) => <CircleMarker key={event.id} center={event.coordinates} radius={Math.max(5, event.magnitude * 2)} pathOptions={{ color: '#813b36', fillColor: '#e24b4a', fillOpacity: .75 }}><Popup><strong>M {event.magnitude}</strong><br />{event.place}<br />Depth {event.depth} km</Popup></CircleMarker>)}
-          <CircleMarker center={PUNE} radius={8} pathOptions={{ color: '#fff', fillColor: '#0b2730', fillOpacity: 1, weight: 3 }}><Popup>Your monitored location</Popup></CircleMarker>
-        </MapContainer>
-        <div className="map-legend"><strong>Risk intensity</strong><span><i className="safe" />Low</span><span><i className="moderate" />Moderate</span><span><i className="high" />High</span><span><i className="critical" />Critical</span></div>
-      </div>
-      <aside className="map-insights">
-        <div className="insight-score"><span>LOCAL RISK SCORE</span><strong>{layer === 'flood' ? 62 : layer === 'earthquake' ? 18 : layer === 'landslide' ? 34 : 8}<small>/100</small></strong><RiskPill score={layer === 'flood' ? 62 : 18} compact /></div>
-        <div className="insight-block"><span className="eyebrow">WHY THIS SCORE</span><h3>{layer === 'flood' ? 'Rainfall + river trend' : layer === 'earthquake' ? 'Regional seismic activity' : 'Terrain and current conditions'}</h3><p>{layer === 'flood' ? '72% rain probability and steadily rising Mula-Mutha readings are increasing surface-water risk.' : 'Recent events from the USGS feed are displayed for regional awareness.'}</p></div>
-        <div className="insight-block"><span className="eyebrow">DATA LAYERS</span>{['Weather radar', 'River gauges', 'Recent incidents', 'Safe shelters'].map((item, index) => <label className="toggle-row" key={item}><span>{item}</span><input type="checkbox" defaultChecked={index !== 2} /><i /></label>)}</div>
-        <button className="outline-button wide"><Layers3 />Create location report</button>
-      </aside>
-    </div>
-  </div>
-}
-
-function RoutesPage() {
-  const [selectedRoute, setSelectedRoute] = useState(routes[0])
-  const [destination, setDestination] = useState(shelters[0])
-  return <div className="page routes-page">
-    <PageHeader eyebrow="EVACUATION ASSIST" title="Leave safely, not just quickly." description="Routes are scored using reported hazards, road status, shelter capacity, and estimated travel time." action={<a className="primary-button" href="tel:112"><Phone />Emergency help</a>} />
-    <div className="route-search"><div><span className="route-marker start"><LocateFixed /></span><label>Your location<input value="Shivajinagar, Pune" readOnly /></label></div><div><span className="route-marker finish"><Shield /></span><label>Safe destination<select value={destination.name} onChange={(event) => setDestination(shelters.find((item) => item.name === event.target.value))}>{shelters.map((item) => <option key={item.name}>{item.name}</option>)}</select></label></div><button className="primary-button"><RouteIcon />Find safe route</button></div>
-    <div className="routes-layout">
-      <div className="route-options">
-        <SectionHeading title="3 route options" note="Recalculated just now" />
-        {routes.map((route) => <button key={route.id} className={`route-card ${selectedRoute.id === route.id ? 'selected' : ''} ${route.status === 'Avoid' ? 'avoid' : ''}`} onClick={() => setSelectedRoute(route)}><span className="route-letter" style={{ background: route.color }}>{route.id}</span><span><span className="route-name"><strong>{route.name}</strong><em>{route.status}</em></span><small>{route.distance} · {route.eta} by car</small><span className="route-features"><i><Check />Low waterlogging</i><i><Check />Shelter access</i></span></span><ChevronRight /></button>)}
-        <div className="route-warning"><TriangleAlert /><div><strong>Avoid riverside roads</strong><p>Water accumulation reported near Bund Garden bridge.</p></div></div>
-      </div>
-      <div className="route-map-wrap">
-        <MapContainer center={[18.526, 73.85]} zoom={14} scrollWheelZoom>
-          <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-          {routes.map((route) => <Polyline key={route.id} positions={route.points} pathOptions={{ color: route.color, weight: selectedRoute.id === route.id ? 7 : 4, opacity: selectedRoute.id === route.id ? 1 : .35, dashArray: route.status === 'Avoid' ? '8 8' : undefined }} />)}
-          <CircleMarker center={PUNE} radius={8} pathOptions={{ color: '#fff', fillColor: '#0b2730', fillOpacity: 1, weight: 3 }}><Popup>Your location</Popup></CircleMarker>
-          {shelters.map((shelter) => <CircleMarker key={shelter.name} center={shelter.position} radius={destination.name === shelter.name ? 10 : 6} pathOptions={{ color: '#fff', fillColor: '#2d8b68', fillOpacity: 1, weight: 3 }}><Popup><strong>{shelter.name}</strong><br />{shelter.capacity}% occupied</Popup></CircleMarker>)}
-        </MapContainer>
-        <div className="route-summary"><div><small>RECOMMENDED ROUTE</small><strong>{selectedRoute.name}</strong></div><div><small>EST. ARRIVAL</small><strong>{selectedRoute.eta}</strong></div><button>Start directions <Navigation /></button></div>
-      </div>
-    </div>
-    <SectionHeading title="Nearby shelters" note="Capacity verified within the last hour" />
-    <div className="shelter-grid">{shelters.map((shelter) => <article className="shelter-list-card" key={shelter.name}><div className="shelter-card-top"><span><Building2 /></span><em>{shelter.distance}</em></div><h3>{shelter.name}</h3><p>{shelter.amenities.join(' · ')}</p><div className="capacity-line"><span><strong>{shelter.capacity}%</strong> occupied</span><span>{shelter.beds - Math.round(shelter.beds * shelter.capacity / 100)} spaces left</span></div><div className="capacity-bar"><i style={{ width: `${shelter.capacity}%` }} /></div><button onClick={() => setDestination(shelter)}>Choose shelter <ArrowRight /></button></article>)}</div>
-  </div>
-}
-
-function ScenarioLab() {
-  const [waterLevel, setWaterLevel] = useState(2.4)
-  const [rainfall, setRainfall] = useState(110)
-  const [intensity, setIntensity] = useState(2)
-  const [damage, setDamage] = useState(false)
-  const [saved, setSaved] = useState([])
-  const [saving, setSaving] = useState(false)
-
-  const result = useMemo(() => {
-    const risk = Math.min(98, Math.round(18 + waterLevel * 8 + rainfall * .19 + intensity * 6 + (damage ? 14 : 0)))
-    return { risk, population: Math.round((waterLevel * 6800 + rainfall * 95 + intensity * 4800) * (damage ? 1.35 : 1)), evacuation: Math.round(34 + risk * .72), routes: Math.max(1, 5 - Math.floor(risk / 25)), radius: Math.round(800 + risk * 32) }
-  }, [waterLevel, rainfall, intensity, damage])
-
-  const saveScenario = async () => {
-    setSaving(true)
-    const payload = { name: `Flood simulation · ${waterLevel}m`, waterLevel, rainfall, intensity, infrastructureDamage: damage, risk: result.risk, affectedPopulation: result.population }
-    try { const data = await apiRequest('/scenarios', { method: 'POST', body: JSON.stringify(payload) }); setSaved((items) => [data.scenario || payload, ...items]) } catch { setSaved((items) => [{ ...payload, _id: Date.now() }, ...items]) }
-    setSaving(false)
-  }
-
-  return <div className="page scenario-page">
-    <PageHeader eyebrow="WHAT-IF LAB" title="Stress-test your response plan." description="Change conditions to see how risk, evacuation time, and route availability may shift. Results are planning estimates—not forecasts." action={<button className="primary-button" onClick={saveScenario} disabled={saving}><Sparkles />{saving ? 'Saving…' : 'Save scenario'}</button>} />
-    <div className="scenario-layout">
-      <section className="scenario-controls">
-        <div className="lab-heading"><span><SlidersHorizontal /></span><div><h2>Scenario inputs</h2><p>Adjust one factor at a time to understand its effect.</p></div></div>
-        <RangeControl label="Water level rise" value={waterLevel} min={0} max={10} step={0.1} unit="m" onChange={setWaterLevel} icon={Waves} />
-        <RangeControl label="Rainfall intensity" value={rainfall} min={0} max={300} step={5} unit="mm/day" onChange={setRainfall} icon={CloudRain} />
-        <RangeControl label="Disaster intensity" value={intensity} min={1} max={5} step={1} unit="/5" onChange={setIntensity} icon={Gauge} />
-        <label className="damage-switch"><span><span className="control-icon"><Building2 /></span><span><strong>Infrastructure damage</strong><small>Assume bridges and power are partially affected</small></span></span><input type="checkbox" checked={damage} onChange={(event) => setDamage(event.target.checked)} /><i /></label>
-        <button className="reset-button" onClick={() => { setWaterLevel(2.4); setRainfall(110); setIntensity(2); setDamage(false) }}>Reset to baseline</button>
-      </section>
-      <section className="scenario-visual">
-        <div className="simulation-map">
-          <MapContainer center={PUNE} zoom={12} zoomControl={false} scrollWheelZoom={false}>
-            <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <Circle center={PUNE} radius={result.radius} pathOptions={{ color: result.risk > 74 ? '#c94d43' : '#ea7b50', fillColor: result.risk > 74 ? '#e24b4a' : '#ef9f27', fillOpacity: .26, weight: 2 }} />
-            <Circle center={[18.516, 73.87]} radius={result.radius * .62} pathOptions={{ color: '#dd6b48', fillColor: '#f3a061', fillOpacity: .25, weight: 1 }} />
-            <CircleMarker center={PUNE} radius={7} pathOptions={{ color: '#fff', fillColor: '#0b2730', fillOpacity: 1, weight: 3 }} />
-          </MapContainer>
-          <div className="simulation-label"><span className="pulse-dot danger" /><strong>Simulated impact zone</strong><small>{(result.radius / 1000).toFixed(1)} km radius</small></div>
-        </div>
-        <div className="simulation-results">
-          <div className="result-primary"><div><span>MODELLED RISK</span><strong>{result.risk}<small>/100</small></strong></div><RiskPill score={result.risk} compact /></div>
-          <div className="result-grid"><ResultStat icon={Users} label="People affected" value={result.population.toLocaleString('en-IN')} /><ResultStat icon={Activity} label="Evacuation time" value={`${result.evacuation} min`} /><ResultStat icon={RouteIcon} label="Viable routes" value={String(result.routes).padStart(2, '0')} /><ResultStat icon={Building2} label="Shelter demand" value={`${Math.min(98, result.risk + 8)}%`} /></div>
-          <div className="recommendation"><ShieldAlert /><div><strong>Recommended response</strong><p>{result.risk >= 75 ? 'Begin staged evacuation of low-lying zones and pre-position rescue teams near the river corridor.' : result.risk >= 50 ? 'Place response teams on standby and notify residents in low-lying zones to prepare go-bags.' : 'Continue monitoring and review household contact plans.'}</p></div></div>
-        </div>
-      </section>
-    </div>
-    {saved.length > 0 && <section className="saved-scenarios"><SectionHeading title="Saved this session" note="Connect MongoDB to keep these across restarts" /><div>{saved.map((item) => <article key={item._id || item.name}><span><Waves /></span><div><strong>{item.name}</strong><small>Risk {item.risk}/100 · {Number(item.affectedPopulation).toLocaleString('en-IN')} people affected</small></div><RiskPill score={item.risk} compact /></article>)}</div></section>}
-  </div>
-}
-
-function RangeControl({ label, value, min, max, step, unit, onChange, icon: Icon }) {
-  const percentage = ((value - min) / (max - min)) * 100
-  return <label className="range-control"><span className="range-top"><span><span className="control-icon"><Icon /></span><strong>{label}</strong></span><output>{value}<small>{unit}</small></output></span><input type="range" min={min} max={max} step={step} value={value} onChange={(event) => onChange(Number(event.target.value))} style={{ '--range': `${percentage}%` }} /><span className="range-scale"><small>{min}{unit}</small><small>{max}{unit}</small></span></label>
-}
-
-function ResultStat({ icon: Icon, label, value }) { return <div className="result-stat"><Icon /><span><small>{label}</small><strong>{value}</strong></span></div> }
-
-function SafetyGuide() {
-  const [tab, setTab] = useState('flood')
-  const guides = {
-    flood: { icon: Waves, color: 'blue', title: 'Urban flood readiness', intro: 'Act early. Water depth and current are difficult to judge, especially at night.', steps: ['Move medicines, documents, and electronics above expected water level.', 'Turn off electricity only if you can reach the main switch without entering water.', 'Never walk or drive through moving floodwater; use the safest marked route.', 'After flooding, avoid exposed wiring and contaminated standing water.'] },
-    earthquake: { icon: Activity, color: 'orange', title: 'Earthquake response', intro: 'During shaking, protect yourself first. Move only after the shaking stops.', steps: ['Drop to your hands and knees, cover your head and neck, and hold on.', 'Stay away from glass, exterior walls, and heavy unsecured furniture.', 'Do not use lifts; use stairs after checking for visible damage.', 'Expect aftershocks and follow verified local instructions.'] },
-    landslide: { icon: TriangleAlert, color: 'yellow', title: 'Landslide warning signs', intro: 'Pay attention to new cracks, tilting trees, unusual sounds, and sudden stream changes.', steps: ['Move away from slopes, gullies, and drainage channels immediately.', 'Avoid river valleys and low areas downstream of a slide.', 'Do not cross an active slide area even if the road appears passable.', 'Report blocked drains and fresh ground cracks to local authorities.'] },
-  }
-  const guide = guides[tab]
-  const Icon = guide.icon
-  return <div className="page safety-page">
-    <PageHeader eyebrow="SAFETY LIBRARY" title="Know what to do before it matters." description="Short, practical checklists for your household. In an active emergency, follow official local instructions first." action={<a className="primary-button" href="tel:112"><Phone />Call 112</a>} />
-    <div className="safety-tabs">{Object.entries(guides).map(([key, item]) => { const TabIcon = item.icon; return <button key={key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}><TabIcon />{key}</button> })}</div>
-    <div className="safety-layout">
-      <section className="guide-card"><div className={`guide-icon ${guide.color}`}><Icon /></div><span className="eyebrow">QUICK ACTION GUIDE</span><h2>{guide.title}</h2><p className="guide-intro">{guide.intro}</p><div className="guide-steps">{guide.steps.map((step, index) => <div key={step}><span>{index + 1}</span><p>{step}</p></div>)}</div><button className="outline-button"><BookOpen />Download offline checklist</button></section>
-      <aside className="safety-aside">
-        <div className="kit-card"><span className="eyebrow">72-HOUR GO-BAG</span><h2>Pack the essentials</h2>{['Water and ready-to-eat food', 'Medicines and first-aid kit', 'Torch, power bank, and radio', 'ID copies and emergency cash', 'Clothes and hygiene supplies'].map((item) => <label key={item}><input type="checkbox" /><span><Check /></span>{item}</label>)}<p>Your checklist is saved on this device.</p></div>
-        <div className="contact-card"><div><span><HeartPulse /></span><div><small>MEDICAL EMERGENCY</small><strong>Ambulance · 108</strong></div></div><div><span><Shield /></span><div><small>NATIONAL EMERGENCY</small><strong>Emergency · 112</strong></div></div><div><span><Zap /></span><div><small>FIRE & RESCUE</small><strong>Fire brigade · 101</strong></div></div></div>
-        <div className="family-plan"><Users /><div><strong>Family safety plan</strong><p>Add meeting points and emergency contacts in your profile.</p><button>Set up plan <ArrowRight /></button></div></div>
-      </aside>
-    </div>
-  </div>
-}
+function InlineError({ message }) { return <div className="inline-error"><AlertTriangle /><p>{message}</p></div> }
+function Unavailable({ text }) { return <div className="unavailable"><AlertTriangle /><p>{text}</p></div> }
 
 export default function App() {
   return <HashRouter><AuthProvider><Routes>
