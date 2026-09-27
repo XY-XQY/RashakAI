@@ -5,7 +5,7 @@ Rakshak AI is a MERN safety-intelligence web application. It combines a signed-i
 The application currently contains two authenticated workspaces:
 
 - **Live Analysis** — current conditions, forecasts, a 5 km geographic context map, official weather-alert notifications, and on-demand in-depth analysis.
-- **What If?** — a location-aware scenario chat whose conversation history is stored per user in MongoDB.
+- **What If?** — a searchable, user-selected region workspace whose scenario conversation is stored per user in MongoDB.
 
 The application does not substitute sample weather when a live request fails. It shows an error instead.
 
@@ -14,7 +14,7 @@ The application does not substitute sample weather when a live request fails. It
 - **Frontend:** React, Vite, Tailwind CSS, React Router, Leaflet
 - **Backend:** Node.js, Express, MongoDB, Mongoose
 - **Authentication:** bcrypt password hashing and an HTTP-only JWT cookie
-- **External services:** AccuWeather and Google Gemini
+- **External services:** AccuWeather, Open-Meteo Geocoding, and Google Gemini
 
 ## Repository structure
 
@@ -26,7 +26,7 @@ Rashakai/
 │   ├── middleware/      # authentication and validation middleware
 │   ├── models/          # User and Conversation models
 │   ├── routes/          # Express API routes
-│   ├── utils/           # AccuWeather, Gemini, and JWT helpers
+│   ├── utils/           # AccuWeather, geocoding, Gemini, and JWT helpers
 │   ├── .env.example     # safe backend configuration template
 │   └── index.js         # Express entry point
 ├── frontend/
@@ -192,12 +192,21 @@ Then create an account, sign in, allow location access, and open **Live Analysis
 
 ## Data flow
 
+### Live Analysis
+
 1. The signed-in user's browser requests geolocation permission.
 2. Coordinates are sent to a protected backend route.
 3. The backend resolves the location and requests available AccuWeather conditions, forecasts, alerts, and alarms.
 4. The frontend displays returned fields and a 5 km geographic context circle. The circle is not a predicted impact zone.
 5. **Run in-depth AI analysis** refreshes weather data before producing structured guidance.
-6. Each **What If?** question uses refreshed weather context and stores the conversation against the authenticated MongoDB user.
+
+### What If?
+
+1. The user searches for a city, town, or postcode through Open-Meteo's geocoding service.
+2. The selected region and its coordinates, administrative areas, country, and timezone are stored with the user's MongoDB conversation.
+3. Each question sends the selected geographic context and recent chat history to the AI service.
+4. What If does not call AccuWeather and does not claim live conditions.
+5. **Clear context** removes the selected region and its conversation before the user explores another area.
 
 ## Useful commands
 
