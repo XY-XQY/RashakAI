@@ -6,7 +6,6 @@ export async function connectDatabase() {
     console.warn('MongoDB is not configured. Add MONGO_URL to backend/.env.')
     return false
   }
-
   try {
     await mongoose.connect(uri)
     console.log('MongoDB connected')
@@ -16,7 +15,6 @@ export async function connectDatabase() {
     return false
   }
 }
-
 export function isDatabaseReady() {
   return mongoose.connection.readyState === 1
 }
