@@ -4,7 +4,7 @@ import { Circle, CircleMarker, MapContainer, TileLayer, Tooltip, useMap } from '
 import {
   AlertTriangle, ArrowRight, Bell, Bot, ChevronRight, Compass,
   Droplets, Eye, Gauge, LocateFixed, LogOut, MapPin, Menu, MessageSquareText,
-  Navigation, PanelLeftClose, PanelLeftOpen, RefreshCw, Send, Shield, Sparkles,
+  Navigation, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, Send, Shield, Sparkles,
   Sun, Thermometer, Trash2, Wind, X,
 } from 'lucide-react'
 import 'leaflet/dist/leaflet.css'
@@ -28,8 +28,8 @@ function metric(item, fallbackUnit = '') {
   return `${item.value}${item.unit ? ` ${item.unit}` : fallbackUnit}`
 }
 
-function useLiveLocation() {
-  const [state, setState] = useState({ status: 'locating', coordinates: null, error: '' })
+function useLiveLocation(enabled = true) {
+  const [state, setState] = useState({ status: enabled ? 'locating' : 'idle', coordinates: null, error: '' })
 
   const requestLocation = useCallback(() => {
     if (!navigator.geolocation) {
@@ -55,9 +55,10 @@ function useLiveLocation() {
   }, [])
 
   useEffect(() => {
+    if (!enabled) return undefined
     const task = window.setTimeout(requestLocation, 0)
     return () => window.clearTimeout(task)
-  }, [requestLocation])
+  }, [enabled, requestLocation])
   return { ...state, requestLocation }
 }
 
@@ -69,8 +70,9 @@ function AppShell() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
-  const liveLocation = useLiveLocation()
   const location = useLocation()
+  const isWhatIf = location.pathname === '/what-if'
+  const liveLocation = useLiveLocation(!isWhatIf)
   const navigate = useNavigate()
   const { user, logout } = useAuth()
   const [workspace, setWorkspace] = useState(() => {
@@ -120,7 +122,7 @@ function AppShell() {
       <main className="main-shell">
         <header className="topbar">
           <button className="mobile-menu" onClick={() => setMobileOpen(true)} aria-label="Open sidebar"><Menu /></button>
-          <div className="topbar-location"><span className={`live-dot ${liveLocation.status}`} /><span><small>LIVE POSITION</small><strong>{liveLocation.status === 'ready' ? `${liveLocation.coordinates.latitude.toFixed(5)}, ${liveLocation.coordinates.longitude.toFixed(5)}` : liveLocation.status === 'locating' ? 'Locating…' : 'Location unavailable'}</strong></span></div>
+          <div className="topbar-location"><span className={`live-dot ${isWhatIf ? 'ready' : liveLocation.status}`} /><span><small>{isWhatIf ? 'SCENARIO WORKSPACE' : 'LIVE POSITION'}</small><strong>{isWhatIf ? 'Independent location context' : liveLocation.status === 'ready' ? `${liveLocation.coordinates.latitude.toFixed(5)}, ${liveLocation.coordinates.longitude.toFixed(5)}` : liveLocation.status === 'locating' ? 'Locating…' : 'Location unavailable'}</strong></span></div>
           <div className="topbar-actions">
             <div className="alert-notification">
               <button className={`notification-button ${alerts.length ? 'has-alerts' : ''}`} onClick={() => setNotificationsOpen((open) => !open)} aria-label="Government weather alerts" aria-expanded={notificationsOpen}><Bell />{alerts.length > 0 && <span>{alerts.length > 9 ? '9+' : alerts.length}</span>}</button>
@@ -318,23 +320,48 @@ function AIAnalysis({ result }) {
   </section>
 }
 
-function WhatIfPage() {
-  return <LocationGate><WhatIfContent /></LocationGate>
-}
+function WhatIfPage() { return <WhatIfContent /> }
 
 function WhatIfContent() {
-  const { coordinates } = useContext(LocationContext)
+  const [scenarioLocation, setScenarioLocation] = useState(null)
   const [messages, setMessages] = useState([])
   const [draft, setDraft] = useState('')
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [query, setQuery] = useState('')
+  const [suggestions, setSuggestions] = useState([])
+  const [searching, setSearching] = useState(false)
+  const [selecting, setSelecting] = useState('')
+  const [searchError, setSearchError] = useState('')
   const endRef = useRef(null)
 
   useEffect(() => {
-    apiRequest('/what-if').then((data) => setMessages(data.messages)).catch((requestError) => setError(requestError.message)).finally(() => setLoading(false))
+    apiRequest('/what-if').then((data) => { setScenarioLocation(data.location); setMessages(data.messages) }).catch((requestError) => setError(requestError.message)).finally(() => setLoading(false))
   }, [])
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages, sending])
+  useEffect(() => {
+    const term = query.trim()
+    if (scenarioLocation || term.length < 2) return undefined
+    let active = true
+    const task = window.setTimeout(() => {
+      setSearching(true)
+      apiRequest(`/what-if/locations?q=${encodeURIComponent(term)}`)
+        .then((data) => { if (active) setSuggestions(data.locations) })
+        .catch((requestError) => { if (active) { setSuggestions([]); setSearchError(requestError.message) } })
+        .finally(() => { if (active) setSearching(false) })
+    }, 350)
+    return () => { active = false; window.clearTimeout(task) }
+  }, [query, scenarioLocation])
+
+  const selectLocation = async (locationResult) => {
+    setSelecting(locationResult.id); setSearchError('')
+    try {
+      const data = await apiRequest('/what-if/location', { method: 'POST', body: JSON.stringify({ locationId: locationResult.id }) })
+      setScenarioLocation(data.location); setMessages([]); setQuery(''); setSuggestions([]); setError('')
+    } catch (requestError) { setSearchError(requestError.message) }
+    finally { setSelecting('') }
+  }
 
   const submit = async (event) => {
     event.preventDefault()
@@ -344,7 +371,7 @@ function WhatIfContent() {
     const optimistic = { _id: `pending-${Date.now()}`, role: 'user', content: question, createdAt: new Date().toISOString() }
     setMessages((current) => [...current, optimistic])
     try {
-      const data = await apiRequest('/what-if/messages', { method: 'POST', body: JSON.stringify({ message: question, latitude: coordinates.latitude, longitude: coordinates.longitude }) })
+      const data = await apiRequest('/what-if/messages', { method: 'POST', body: JSON.stringify({ message: question }) })
       setMessages((current) => [...current.filter((message) => message._id !== optimistic._id), ...data.messages])
     } catch (requestError) {
       setMessages((current) => current.filter((message) => message._id !== optimistic._id))
@@ -352,26 +379,83 @@ function WhatIfContent() {
     } finally { setSending(false) }
   }
 
-  const clearHistory = async () => {
-    if (!window.confirm('Delete your saved What If conversation? This cannot be undone.')) return
-    try { await apiRequest('/what-if', { method: 'DELETE' }); setMessages([]); setError('') }
+  const clearContext = async () => {
+    if (!window.confirm('Clear this region and its What If conversation? This cannot be undone.')) return
+    try { await apiRequest('/what-if', { method: 'DELETE' }); setScenarioLocation(null); setMessages([]); setDraft(''); setQuery(''); setSuggestions([]); setError('') }
     catch (requestError) { setError(requestError.message) }
   }
 
+  if (loading) return <PageLoading label="Loading your scenario workspace…" />
+
   return <div className="page what-if-page">
-    <section className="page-intro chat-intro"><div><span className="eyebrow">WHAT IF?</span><h1>Explore a scenario. Keep it grounded.</h1><p>Ask how a possible event could affect your current area. Every answer uses a fresh AccuWeather context and your recent saved conversation.</p></div>{messages.length > 0 && <button className="clear-button" onClick={clearHistory}><Trash2 />Clear history</button>}</section>
-    <section className="chat-shell">
-      <header className="chat-context"><span className="bot-orb"><Bot /></span><div><strong>Rakshak scenario analyst</strong><small><span /> Live weather context · 5 km awareness radius · History stored in MongoDB</small></div><div className="coordinates"><Compass />{coordinates.latitude.toFixed(4)}, {coordinates.longitude.toFixed(4)}</div></header>
+    <section className="page-intro chat-intro"><div><span className="eyebrow">WHAT IF?</span><h1>Explore any region. Test the possibilities.</h1><p>Choose a real location, then explore disaster and preparedness scenarios with that geographic context carried through the full conversation.</p></div>{scenarioLocation && <button className="clear-button" onClick={clearContext}><Trash2 />Clear context</button>}</section>
+    {!scenarioLocation ? <section className="location-picker">
+      <div className="location-picker-copy"><span className="picker-icon"><MapPin /></span><span className="eyebrow">CHOOSE SCENARIO REGION</span><h2>Where should this scenario take place?</h2><p>Search for a city, town, or postcode. Select the intended result before asking What If questions.</p></div>
+      <div className="location-search"><Search /><input autoFocus value={query} onChange={(event) => { setQuery(event.target.value); setSuggestions([]); setSearchError(''); setSearching(false) }} maxLength={100} placeholder="Search Pune, Mumbai, New York…" aria-label="Search scenario location" autoComplete="off" />{searching && <RefreshCw className="spin" />}{query && !searching && <button type="button" onClick={() => { setQuery(''); setSuggestions([]); setSearchError(''); setSearching(false) }} aria-label="Clear search"><X /></button>}</div>
+      {searchError && <InlineError message={searchError} />}
+      {query.trim().length === 1 && <p className="search-hint">Type at least 2 characters to search.</p>}
+      {query.trim().length >= 2 && !searching && !searchError && suggestions.length === 0 && <div className="no-locations"><Compass /><strong>No matching places found</strong><p>Try a city with its state or country, such as “Springfield, Illinois”.</p></div>}
+      {suggestions.length > 0 && <div className="location-results" role="listbox" aria-label="Location suggestions">{suggestions.map((item) => <button type="button" role="option" aria-selected="false" key={item.id} disabled={Boolean(selecting)} onClick={() => selectLocation(item)}><span><MapPin /></span><span><strong>{item.name}</strong><small>{[item.admin1, item.admin2, item.country].filter(Boolean).join(' · ')}</small></span><span className="result-meta">{item.countryCode}{item.timezone ? ` · ${item.timezone}` : ''}</span>{selecting === item.id ? <RefreshCw className="spin" /> : <ChevronRight />}</button>)}</div>}
+      <footer>Location suggestions powered by Open-Meteo geocoding data.</footer>
+    </section> : <section className="chat-shell">
+      <header className="chat-context"><span className="bot-orb"><Bot /></span><div><strong>Rakshak scenario analyst</strong><small><span /> Context fixed to {scenarioLocation.label} · History stored in MongoDB</small></div><div className="coordinates"><Compass />{scenarioLocation.latitude.toFixed(4)}, {scenarioLocation.longitude.toFixed(4)}</div></header>
       <div className="chat-body">
-        {loading ? <PageLoading label="Loading your saved conversation…" compact /> : messages.length === 0 ? <div className="empty-chat"><span><MessageSquareText /></span><h2>Your scenario workspace is ready.</h2><p>Ask a specific hypothetical about weather or disaster preparedness. No example scenarios are preloaded, so everything shown here comes from your questions and live context.</p></div> : messages.map((message) => <article key={message._id || `${message.role}-${message.createdAt}`} className={`message ${message.role}`}><span className="message-avatar">{message.role === 'assistant' ? <Bot /> : 'YOU'}</span><div><header><strong>{message.role === 'assistant' ? 'Rakshak AI' : 'You'}</strong><time>{message.createdAt ? formatDate(message.createdAt) : ''}</time></header><p>{message.content}</p>{message.role === 'assistant' && <small>Generated using refreshed live weather context{message.weatherFetchedAt ? ` from ${formatDate(message.weatherFetchedAt)}` : ''}</small>}</div></article>)}
-        {sending && <article className="message assistant"><span className="message-avatar"><Bot /></span><div><header><strong>Rakshak AI</strong></header><div className="typing"><i /><i /><i /></div><small>Refreshing AccuWeather and evaluating your scenario…</small></div></article>}
+        {messages.length === 0 ? <div className="empty-chat"><span><MessageSquareText /></span><h2>{scenarioLocation.name} is ready for exploration.</h2><p>Ask a specific hypothetical about a disaster, infrastructure disruption, or preparedness decision. Answers use the selected geographic context, not live weather data.</p></div> : messages.map((message) => <article key={message._id || `${message.role}-${message.createdAt}`} className={`message ${message.role} ${message.analysis ? 'has-report' : ''}`}><span className="message-avatar">{message.role === 'assistant' ? <Bot /> : 'YOU'}</span><div><header><strong>{message.role === 'assistant' ? 'Rakshak AI' : 'You'}</strong><time>{message.createdAt ? formatDate(message.createdAt) : ''}</time></header>{message.role === 'assistant' ? message.analysis ? <ScenarioReport analysis={message.analysis} /> : <LegacyScenarioResponse content={message.content} /> : <p>{message.content}</p>}{message.role === 'assistant' && <small>Scenario analysis for {scenarioLocation.label} · No live conditions assumed</small>}</div></article>)}
+        {sending && <article className="message assistant"><span className="message-avatar"><Bot /></span><div><header><strong>Rakshak AI</strong></header><div className="typing"><i /><i /><i /></div><small>Evaluating the scenario for {scenarioLocation.label}…</small></div></article>}
         <div ref={endRef} />
       </div>
       {error && <InlineError message={error} />}
       <form className="chat-composer" onSubmit={submit}><textarea value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={2000} rows="2" placeholder="Ask what could happen in a specific scenario…" onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit() } }} /><div><span>{draft.length}/2000 · Enter to send · Shift+Enter for a new line</span><button disabled={!draft.trim() || sending}><Send />Send question</button></div></form>
-      <footer className="chat-disclaimer"><Shield />AI scenario analysis can be wrong. For an active emergency, call 112 and follow official local instructions.</footer>
-    </section>
+      <footer className="chat-disclaimer"><Shield />This is hypothetical analysis without live conditions. For an active emergency, follow verified local authorities.</footer>
+    </section>}
   </div>
+}
+
+function ScenarioReport({ analysis }) {
+  const assumptions = Array.isArray(analysis.assumptions) ? analysis.assumptions : []
+  const geographicFactors = Array.isArray(analysis.geographicFactors) ? analysis.geographicFactors : []
+  const timeline = Array.isArray(analysis.timeline) ? analysis.timeline : []
+  const impacts = Array.isArray(analysis.impacts) ? analysis.impacts : []
+  const warningSignals = Array.isArray(analysis.warningSignals) ? analysis.warningSignals : []
+  const actions = Array.isArray(analysis.actions) ? analysis.actions : []
+  const uncertainties = Array.isArray(analysis.uncertainties) ? analysis.uncertainties : []
+  const level = ['low', 'guarded', 'elevated', 'high', 'critical', 'uncertain'].includes(analysis.riskLevel) ? analysis.riskLevel : 'uncertain'
+
+  return <div className="scenario-report">
+    <section className="report-hero"><div><span className="eyebrow">{analysis.scenarioType || 'SCENARIO ASSESSMENT'}</span><h2>{analysis.title}</h2><p>{analysis.overview}</p></div><span className={`report-risk ${level}`}><i />{level} scenario</span></section>
+
+    {(assumptions.length > 0 || geographicFactors.length > 0) && <section className="report-foundation">
+      {assumptions.length > 0 && <div><div className="report-section-title"><span>01</span><div><small>SCENARIO BASIS</small><h3>Explicit assumptions</h3></div></div><div className="assumption-list">{assumptions.map((item, index) => <article key={`${item.factor}-${index}`}><strong>{item.factor}</strong><p>{item.assumption}</p></article>)}</div></div>}
+      {geographicFactors.length > 0 && <div><div className="report-section-title"><span>02</span><div><small>LOCAL CONTEXT</small><h3>Why geography matters</h3></div></div><div className="geography-list">{geographicFactors.map((item, index) => <article key={`${item.factor}-${index}`}><Compass /><div><strong>{item.factor}</strong><p>{item.relevance}</p></div></article>)}</div></div>}
+    </section>}
+
+    {timeline.length > 0 && <section className="report-block"><div className="report-section-title"><span>03</span><div><small>DEVELOPMENT PATH</small><h3>How the scenario may unfold</h3></div></div><div className="scenario-timeline">{timeline.map((item, index) => <article key={`${item.phase}-${index}`}><span className="phase-number">{index + 1}</span><div><small>{item.timeframe}</small><h4>{item.phase}</h4><p>{item.expectedEffects}</p><strong>Priority</strong><p>{item.priorities}</p></div></article>)}</div></section>}
+
+    {impacts.length > 0 && <section className="report-block"><div className="report-section-title"><span>04</span><div><small>IMPACT MATRIX</small><h3>Sector-by-sector assessment</h3></div></div><div className="report-table-wrap"><table className="report-table"><thead><tr><th>Sector</th><th>Severity</th><th>Likely effects</th><th>Key dependencies</th></tr></thead><tbody>{impacts.map((item, index) => <tr key={`${item.sector}-${index}`}><td><strong>{item.sector}</strong></td><td><span className={`severity ${item.severity || 'uncertain'}`}>{item.severity || 'uncertain'}</span></td><td>{item.likelyEffects}</td><td>{item.dependencies}</td></tr>)}</tbody></table></div></section>}
+
+    {warningSignals.length > 0 && <section className="report-block monitor-block"><div className="report-section-title"><span>05</span><div><small>MONITORING</small><h3>Signals and authoritative checks</h3></div></div><div className="signal-grid">{warningSignals.map((item, index) => <article key={`${item.signal}-${index}`}><AlertTriangle /><div><strong>{item.signal}</strong><p>{item.whyItMatters}</p><small>CHECK: {item.sourceToCheck}</small></div></article>)}</div></section>}
+
+    {actions.length > 0 && <section className="report-block"><div className="report-section-title"><span>06</span><div><small>DECISION SUPPORT</small><h3>Prioritized actions</h3></div></div><div className="report-table-wrap"><table className="report-table action-table"><thead><tr><th>Priority</th><th>Action</th><th>Timing</th><th>Why it matters</th></tr></thead><tbody>{actions.map((item, index) => <tr key={`${item.action}-${index}`}><td><span className="action-priority">{item.priority}</span></td><td><strong>{item.action}</strong></td><td>{item.timing}</td><td>{item.reason}</td></tr>)}</tbody></table></div></section>}
+
+    {(uncertainties.length > 0 || analysis.disclaimer) && <section className="report-limits"><AlertTriangle /><div><h3>Limits and uncertainties</h3>{uncertainties.length > 0 && <ul>{uncertainties.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>}{analysis.disclaimer && <p>{analysis.disclaimer}</p>}</div></section>}
+  </div>
+}
+
+function LegacyScenarioResponse({ content }) {
+  const sections = []
+  let current = { title: 'Scenario assessment', lines: [] }
+  String(content || '').split('\n').forEach((rawLine) => {
+    const line = rawLine.trim()
+    if (!line || /^\*{3,}$/.test(line)) return
+    if (/^#{2,4}\s+/.test(line)) {
+      if (current.lines.length) sections.push(current)
+      current = { title: line.replace(/^#{2,4}\s+/, '').replace(/\*\*/g, ''), lines: [] }
+      return
+    }
+    current.lines.push(line.replace(/^\*\s+/, '').replace(/\*\*/g, '').replace(/^\*|\*$/g, ''))
+  })
+  if (current.lines.length) sections.push(current)
+  return <div className="legacy-report">{sections.map((section, index) => <section key={`${section.title}-${index}`}><h3>{section.title}</h3>{section.lines.map((line, lineIndex) => <p key={`${line}-${lineIndex}`}>{line}</p>)}</section>)}</div>
 }
 
 function PageLoading({ label, compact = false }) {
